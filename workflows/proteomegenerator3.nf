@@ -52,11 +52,20 @@ workflow PROTEOMEGENERATOR3 {
     ch_fusion_tsvs = getFusionTsvs(ch_samplesheet)
 
     //
-    // Index reference genome (needed for reannotation and CRAM conversion)
+    // Index reference genome (needed for reannotation, CRAM decoding, and PAS annotation)
     //
     SAMTOOLS_FAIDX([[id: 'ref'], params.fasta, []], false)
-    ref_fai = SAMTOOLS_FAIDX.out.fai.map { _meta, fai -> fai }
-    ref_fasta_fai = SAMTOOLS_FAIDX.out.fai.map { _meta, fai -> [[id: 'ref'], file(params.fasta), fai] }
+    ref_fai = SAMTOOLS_FAIDX.out.fai.map { _meta, fai -> fai }.first()
+    ref_fasta_fai = SAMTOOLS_FAIDX.out.fai.map { _meta, fai -> [[id: 'ref'], file(params.fasta), fai] }.first()
+
+    //
+    // Determine whether terminal-exon trimming can run (requires long_read BAM/CRAM alignments)
+    //
+    has_lr_alignments = hasLongReadAlignments(params.input)
+    do_trim_terminal_exons = params.trim_terminal_exons && has_lr_alignments
+    if (params.trim_terminal_exons && !has_lr_alignments) {
+        log.info("Terminal-exon trimming (--trim_terminal_exons) skipped: no long_read BAM/CRAM alignments provided in samplesheet.")
+    }
 
     if (!params.orfs_only) {
         //
@@ -98,10 +107,14 @@ workflow PROTEOMEGENERATOR3 {
             // Always route through GTF_MERGE_ORFS_ONLY for reannotation and SQANTI3 curation
             // (the subworkflow handles single vs multi-sample internally via skip_union_assembly)
             //
+            ch_orfs_alignments = ch_long_read_bams.mix(ch_long_read_crams)
             if (!params.skip_multisample) {
                 // Cohort-level merge: collapse all samples under one subject_id
                 merge_input_ch = ch_gtfs.map { meta, gtf ->
                     [[id: "cohort", subject_id: "cohort", tool: 'user_gtf'], gtf]
+                }
+                orfs_aln_ch = ch_orfs_alignments.map { meta, aln ->
+                    [meta + [group_id: "cohort"], aln]
                 }
             }
             else {
@@ -109,8 +122,20 @@ workflow PROTEOMEGENERATOR3 {
                 merge_input_ch = ch_gtfs.map { meta, gtf ->
                     [meta + [tool: 'user_gtf'], gtf]
                 }
+                orfs_aln_ch = ch_orfs_alignments.map { meta, aln ->
+                    [meta + [group_id: meta.subject_id], aln]
+                }
             }
-            GTF_MERGE_ORFS_ONLY(merge_input_ch, params.gtf, ref_fai, params.fasta, params.skip_sqanti3, params.skip_union_assembly)
+            GTF_MERGE_ORFS_ONLY(
+                merge_input_ch,
+                params.gtf,
+                ref_fai,
+                params.fasta,
+                params.skip_sqanti3,
+                params.skip_union_assembly,
+                orfs_aln_ch,
+                do_trim_terminal_exons,
+            )
             ch_versions = ch_versions.mix(GTF_MERGE_ORFS_ONLY.out.versions)
             downstream_gtf_ch = GTF_MERGE_ORFS_ONLY.out.gtf
         }
@@ -166,7 +191,9 @@ workflow PROTEOMEGENERATOR3 {
                     params.skip_multisample,
                     sample_count,
                     ref_fai,
+                    params.fasta,
                     ['long-reads-assembly'],
+                    do_trim_terminal_exons,
                 )
                 ch_versions = ch_versions.mix(BAM_ASSEMBLY_STRINGTIE_LR.out.versions)
                 assembly_ch = assembly_ch.mix(BAM_ASSEMBLY_STRINGTIE_LR.out.gtf.map { meta, gtf -> [meta + [tool: 'stringtie_lr'], gtf] })
@@ -182,7 +209,9 @@ workflow PROTEOMEGENERATOR3 {
                     params.skip_multisample,
                     sample_count,
                     ref_fai,
+                    params.fasta,
                     [],
+                    false,
                 )
                 ch_versions = ch_versions.mix(BAM_ASSEMBLY_STRINGTIE_SR.out.versions)
                 // combine LR and SR assemblies
@@ -200,8 +229,25 @@ workflow PROTEOMEGENERATOR3 {
             // natively; LRAA and StringTie via REANNOTATEGTF in their own subworkflows).
             def n_tools = params.long_read_assembler.split(',').size() + (params.short_reads ? 1 : 0)
             def skip_union = params.skip_union_assembly || n_tools == 1
+            def stringtie_only = params.long_read_assembler == 'stringtie' && !params.short_reads
+            def trim_in_gtf_merge = do_trim_terminal_exons && !stringtie_only
+            ch_merge_aln = trim_in_gtf_merge
+                ? bam_ch.map { meta, bam ->
+                    def gid = (params.skip_multisample || sample_count == 1) ? meta.subject_id : "cohort"
+                    [meta + [group_id: gid], bam]
+                }
+                : Channel.empty()
 
-            GTF_MERGE_SQANTI(assembly_ch, params.gtf, ref_fai, params.fasta, params.skip_sqanti3, skip_union)
+            GTF_MERGE_SQANTI(
+                assembly_ch,
+                params.gtf,
+                ref_fai,
+                params.fasta,
+                params.skip_sqanti3,
+                skip_union,
+                ch_merge_aln,
+                trim_in_gtf_merge,
+            )
             ch_versions = ch_versions.mix(GTF_MERGE_SQANTI.out.versions)
             downstream_gtf_ch = GTF_MERGE_SQANTI.out.gtf
         }
@@ -316,4 +362,23 @@ def countSamples(input) {
         println("1 sample detected; switching to single sample mode")
     }
     return sample_count
+}
+
+def hasLongReadAlignments(input) {
+    def lines = file(input).readLines().findAll { it.trim() }
+    if (lines.size() <= 1) {
+        return false
+    }
+    def header = lines[0].split(',').collect { it.trim() }
+    def seqTypeIdx = header.findIndexOf { it == 'sequence_type' }
+    def fileTypeIdx = header.findIndexOf { it == 'filetype' }
+    if (seqTypeIdx < 0 || fileTypeIdx < 0) {
+        return false
+    }
+    return lines[1..-1].any { line ->
+        def cols = line.split(',').collect { it.trim() }
+        cols.size() > Math.max(seqTypeIdx, fileTypeIdx) &&
+            cols[seqTypeIdx] == 'long_read' &&
+            cols[fileTypeIdx] in ['bam', 'cram']
+    }
 }
