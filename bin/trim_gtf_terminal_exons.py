@@ -34,10 +34,10 @@ from typing import TextIO
 import numpy as np
 import pysam
 
-TID_RE = re.compile(r'transcript_id\s+"([^"]+)"')
-TID_FALLBACK_RE = re.compile(r"transcript_id=([^;\s]+)")
-GID_RE = re.compile(r'gene_id\s+"([^"]+)"')
-GID_FALLBACK_RE = re.compile(r"gene_id=([^;\s]+)")
+TID_RE = re.compile(r'(?:^|;\s*)transcript_id\s+"([^"]+)"')
+TID_FALLBACK_RE = re.compile(r"(?:^|;)transcript_id=([^;\s]+)")
+GID_RE = re.compile(r'(?:^|;\s*)gene_id\s+"([^"]+)"')
+GID_FALLBACK_RE = re.compile(r"(?:^|;)gene_id=([^;\s]+)")
 
 PAS_CANON: tuple[str, ...] = ("AATAAA", "ATTAAA")
 PAS_ALL12: tuple[str, ...] = (
@@ -136,8 +136,19 @@ def pool_fl_end_files(
     return start_counts, end_counts, polya_tes_counts, n_fl, n_polya, n_samples
 
 
-def gaussian_peak(counts: Counter[int] | dict[int, int], window: int = 5, std: float = 1.0) -> int:
-    """LAPA-style Gaussian-smoothed mode of 1-based genomic coordinates."""
+def gaussian_peak(
+    counts: Counter[int] | dict[int, int],
+    window: int = 5,
+    std: float = 1.0,
+    side: str = "left",
+) -> int:
+    """LAPA-style Gaussian-smoothed mode of 1-based genomic coordinates.
+
+    On exact score ties (within 1e-12), breaks ties conservatively toward the
+    outer boundary (`min` coordinate for ``side="left"``, ``max`` coordinate for
+    ``side="right"``) so sparse/unclustered read ends are strand-symmetric and
+    never aggressively truncated.
+    """
     if not counts:
         return -1
     if len(counts) == 1:
@@ -157,9 +168,14 @@ def gaussian_peak(counts: Counter[int] | dict[int, int], window: int = 5, std: f
             c = counts.get(p + int(d), 0)
             if c:
                 s += c * float(w)
-        if s > best_score:
-            best_score = s
-            best_pos = p
+        if side == "right":
+            if s >= best_score - 1e-12:
+                best_score = max(best_score, s)
+                best_pos = p
+        else:
+            if s > best_score + 1e-12:
+                best_score = s
+                best_pos = p
     return best_pos
 
 
@@ -176,6 +192,8 @@ def clip_terminal_exons(
       - Never modify internal exons or splice junctions
       - Enforce terminal exon length >= min_exon_len (preserving original exon
         if it was already shorter than min_exon_len)
+      - For single-exon transcripts, if independent start/end peaks invert or
+        collapse below min_exon_len, pass through the original exon unchanged
       - Idempotent when applied repeatedly with the same peaks
     """
     if not exons:
@@ -187,12 +205,10 @@ def clip_terminal_exons(
             return [(a0, b0)]
         cand_a = max(a0, pk_lo)
         cand_b = min(b0, pk_hi)
-        if cand_b - cand_a + 1 >= min_exon_len:
+        if cand_a <= cand_b and (cand_b - cand_a + 1) >= min_exon_len:
             return [(cand_a, cand_b)]
-        mid = (cand_a + cand_b) // 2
-        new_a = max(a0, min(mid - (min_exon_len - 1) // 2, b0 - min_exon_len + 1))
-        new_b = new_a + min_exon_len - 1
-        return [(new_a, new_b)]
+        # Inverted or overly collapsed mono-exon peaks: pass through safely
+        return [(a0, b0)]
 
     out = list(sorted_exons)
     # Leftmost exon (a0, b0): keep inner splice boundary b0 fixed
@@ -216,13 +232,19 @@ def check_pas_hexamers(
     tes_1based: int,
     strand: str,
     pas_window: int = 50,
+    ref_set: set[str] | None = None,
 ) -> tuple[str, str, str]:
     """Check for canonical and 12-hexamer PAS motifs within pas_window upstream of TES.
 
     Returns:
         (has_canonical_pas, has_any12_pas, matched_hexamer)
     """
-    if fa is None or strand not in ("+", "-") or chrom not in fa.references:
+    if fa is None or strand not in ("+", "-"):
+        return "NA", "NA", "NA"
+    if ref_set is not None:
+        if chrom not in ref_set:
+            return "NA", "NA", "NA"
+    elif chrom not in fa.references:
         return "NA", "NA", "NA"
     chrom_len = fa.get_reference_length(chrom)
     if strand == "+":
@@ -303,6 +325,7 @@ def trim_gtf(
     report_rows: list[dict[str, object]] = []
 
     fa = pysam.FastaFile(str(fasta_path)) if fasta_path else None
+    ref_set = set(fa.references) if fa is not None else None
     n_trimmed = 0
     n_eligible = 0
 
@@ -319,12 +342,17 @@ def trim_gtf(
             pa_cnt = int(n_polya.get(tid, 0))
             samp_cnt = int(n_samples.get(tid, 0))
 
-            pk_lo = gaussian_peak(start_counts[tid], window=window, std=std) if fl_cnt > 0 else -1
-            pk_hi = gaussian_peak(end_counts[tid], window=window, std=std) if fl_cnt > 0 else -1
+            pk_lo = gaussian_peak(start_counts[tid], window=window, std=std, side="left") if fl_cnt > 0 else -1
+            pk_hi = gaussian_peak(end_counts[tid], window=window, std=std, side="right") if fl_cnt > 0 else -1
             pk_tss = (pk_lo if strand != "-" else pk_hi) if fl_cnt > 0 else -1
             pk_tes = (pk_hi if strand != "-" else pk_lo) if fl_cnt > 0 else -1
             tes_polya_pk = (
-                gaussian_peak(polya_tes_counts[tid], window=window, std=std)
+                gaussian_peak(
+                    polya_tes_counts[tid],
+                    window=window,
+                    std=std,
+                    side="right" if strand != "-" else "left",
+                )
                 if pa_cnt >= min_fl_reads and polya_tes_counts.get(tid)
                 else -1
             )
@@ -357,7 +385,7 @@ def trim_gtf(
 
             called_tes = new_end if strand != "-" else new_start
             has_canon_pas, has_any12_pas, pas_hexamer = check_pas_hexamers(
-                fa, chrom, called_tes, strand, pas_window=pas_window
+                fa, chrom, called_tes, strand, pas_window=pas_window, ref_set=ref_set
             )
 
             report_rows.append(

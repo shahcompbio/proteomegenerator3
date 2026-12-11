@@ -58,14 +58,10 @@ workflow PROTEOMEGENERATOR3 {
     ref_fai = SAMTOOLS_FAIDX.out.fai.map { _meta, fai -> fai }.first()
     ref_fasta_fai = SAMTOOLS_FAIDX.out.fai.map { _meta, fai -> [[id: 'ref'], file(params.fasta), fai] }.first()
 
-    //
-    // Determine whether terminal-exon trimming can run (requires long_read BAM/CRAM alignments)
-    //
-    has_lr_alignments = hasLongReadAlignments(params.input)
-    do_trim_terminal_exons = params.trim_terminal_exons && has_lr_alignments
-    if (params.trim_terminal_exons && !has_lr_alignments) {
-        log.info("Terminal-exon trimming (--trim_terminal_exons) skipped: no long_read BAM/CRAM alignments provided in samplesheet.")
-    }
+    // Terminal-exon trimming runs inside GTF_MERGE_SQANTI / GTF_MERGE_ORFS_ONLY
+    // (with remainder: true pass-through for any GTF lacking alignments, so all
+    // samplesheet formats work without a CSV-only pre-scan).
+    do_trim_terminal_exons = params.trim_terminal_exons
 
     if (!params.orfs_only) {
         //
@@ -193,7 +189,7 @@ workflow PROTEOMEGENERATOR3 {
                     ref_fai,
                     params.fasta,
                     ['long-reads-assembly'],
-                    do_trim_terminal_exons,
+                    false,
                 )
                 ch_versions = ch_versions.mix(BAM_ASSEMBLY_STRINGTIE_LR.out.versions)
                 assembly_ch = assembly_ch.mix(BAM_ASSEMBLY_STRINGTIE_LR.out.gtf.map { meta, gtf -> [meta + [tool: 'stringtie_lr'], gtf] })
@@ -229,8 +225,7 @@ workflow PROTEOMEGENERATOR3 {
             // natively; LRAA and StringTie via REANNOTATEGTF in their own subworkflows).
             def n_tools = params.long_read_assembler.split(',').size() + (params.short_reads ? 1 : 0)
             def skip_union = params.skip_union_assembly || n_tools == 1
-            def stringtie_only = params.long_read_assembler == 'stringtie' && !params.short_reads
-            def trim_in_gtf_merge = do_trim_terminal_exons && !stringtie_only
+            def trim_in_gtf_merge = do_trim_terminal_exons
             ch_merge_aln = trim_in_gtf_merge
                 ? bam_ch.map { meta, bam ->
                     def gid = (params.skip_multisample || sample_count == 1) ? meta.subject_id : "cohort"

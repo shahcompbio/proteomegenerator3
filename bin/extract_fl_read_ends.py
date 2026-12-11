@@ -28,8 +28,8 @@ from typing import TextIO
 import pysam
 
 BIN_SIZE = 10_000
-TID_RE = re.compile(r'transcript_id\s+"([^"]+)"')
-TID_FALLBACK_RE = re.compile(r"transcript_id=([^;\s]+)")
+TID_RE = re.compile(r'(?:^|;\s*)transcript_id\s+"([^"]+)"')
+TID_FALLBACK_RE = re.compile(r"(?:^|;)transcript_id=([^;\s]+)")
 
 
 def open_text(path: str | Path, mode: str = "rt") -> TextIO:
@@ -113,8 +113,14 @@ def has_softclip_polya(
     tx_strand: str,
     min_len: int = 10,
     min_frac: float = 0.9,
+    max_check_len: int = 20,
 ) -> bool:
-    """Check 3' soft-clipped segment on the transcript strand for a poly(A)/poly(T) tail."""
+    """Check 3' soft-clipped segment adjacent to alignment for a poly(A)/poly(T) tail.
+
+    Inspects the alignment-proximal prefix (up to ``max_check_len`` nt) so any
+    residual sequencing adapter downstream of the poly(A) tail does not defeat
+    detection.
+    """
     ct = read.cigartuples
     seq = read.query_sequence
     if not ct or not seq:
@@ -122,13 +128,15 @@ def has_softclip_polya(
     if tx_strand == "+":
         op, length = ct[-1]
         if op == 4 and length >= min_len:
-            tail = seq[-length:].upper()
-            return (tail.count("A") / length) >= min_frac
+            check_len = min(length, max_check_len)
+            tail = seq[-length:][:check_len].upper()
+            return (tail.count("A") / check_len) >= min_frac
     elif tx_strand == "-":
         op, length = ct[0]
         if op == 4 and length >= min_len:
-            tail = seq[:length].upper()
-            return (tail.count("T") / length) >= min_frac
+            check_len = min(length, max_check_len)
+            tail = seq[:length][-check_len:].upper()
+            return (tail.count("T") / check_len) >= min_frac
     return False
 
 
@@ -185,7 +193,7 @@ def extract_fl_read_ends(
     if is_cram and not fasta_path:
         raise ValueError("Reference FASTA (--fasta) is required when reading CRAM files.")
 
-    open_kwargs: dict[str, object] = {}
+    open_kwargs: dict[str, object] = {"threads": 2}
     if is_cram:
         mode = "rc"
         open_kwargs["reference_filename"] = str(fasta_path)

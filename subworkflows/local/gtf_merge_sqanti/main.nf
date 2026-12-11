@@ -28,7 +28,7 @@ workflow GTF_MERGE_SQANTI {
     main:
     ch_versions = channel.empty()
     ch_trim_report = channel.empty()
-    ch_ref_fai = ref_fai.first()
+    ch_ref_fai = ref_fai
 
     //
     // Step 1: Conditional merge (only when multiple assemblers and not skipped)
@@ -90,6 +90,8 @@ workflow GTF_MERGE_SQANTI {
 
     //
     // Step 2: Optional CRAM/BAM-native terminal-exon trimming before SQANTI3
+    // Uses remainder: true so any GTF without matching alignments passes through
+    // unchanged rather than being silently dropped.
     //
     if (trim_terminal_exons) {
         ch_extract_in = ch_alignments
@@ -102,14 +104,20 @@ workflow GTF_MERGE_SQANTI {
         ch_grouped_fl = EXTRACT_FL_READ_ENDS.out.fl_ends
             .map { aln_meta, fl -> [aln_meta.group_id, fl] }
             .groupTuple()
-        ch_trim_in = annotated_gtf
+        annotated_gtf
             .map { gtf_meta, gtf -> [gtf_meta.id, gtf_meta, gtf] }
-            .join(ch_grouped_fl, by: 0)
-            .map { _group_id, gtf_meta, gtf, fl_list -> [gtf_meta, gtf, fl_list] }
-        TRIM_GTF_TERMINAL_EXONS(ch_trim_in, ref_fasta, ch_ref_fai)
+            .join(ch_grouped_fl, by: 0, remainder: true)
+            .branch { _group_id, gtf_meta, gtf, fl_list ->
+                to_trim: fl_list != null
+                    return [gtf_meta, gtf, fl_list]
+                passthrough: true
+                    return [gtf_meta, gtf]
+            }
+            .set { ch_trim_branch }
+        TRIM_GTF_TERMINAL_EXONS(ch_trim_branch.to_trim, ref_fasta, ch_ref_fai)
         ch_versions = ch_versions.mix(TRIM_GTF_TERMINAL_EXONS.out.versions.first())
         ch_trim_report = TRIM_GTF_TERMINAL_EXONS.out.report
-        pre_sqanti_gtf = TRIM_GTF_TERMINAL_EXONS.out.gtf
+        pre_sqanti_gtf = TRIM_GTF_TERMINAL_EXONS.out.gtf.mix(ch_trim_branch.passthrough)
     }
     else {
         pre_sqanti_gtf = annotated_gtf

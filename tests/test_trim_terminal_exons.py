@@ -13,8 +13,8 @@ BIN_DIR = Path(__file__).resolve().parent.parent / "bin"
 if str(BIN_DIR) not in sys.path:
     sys.path.insert(0, str(BIN_DIR))
 
-import extract_fl_read_ends as ext  # noqa: E402
-import trim_gtf_terminal_exons as trim  # noqa: E402
+import extract_fl_read_ends as ext
+import trim_gtf_terminal_exons as trim
 
 
 def _make_fasta(tmp_path: Path, chrom_seqs: dict[str, str]) -> Path:
@@ -22,8 +22,7 @@ def _make_fasta(tmp_path: Path, chrom_seqs: dict[str, str]) -> Path:
     with open(fa_path, "w", encoding="utf-8") as fh:
         for chrom, seq in chrom_seqs.items():
             fh.write(f">{chrom}\n")
-            for i in range(0, len(seq), 80):
-                fh.write(seq[i : i + 80] + "\n")
+            fh.writelines(seq[i : i + 80] + "\n" for i in range(0, len(seq), 80))
     pysam.faidx(str(fa_path))
     return fa_path
 
@@ -321,9 +320,9 @@ def test_mono_exon_overlap_and_min_exon_len(tmp_path: Path) -> None:
     ]
     assert int(_read_tsv(out_tsv)["TX_MONO"]["n_fl_reads"]) == 4
 
-    # Direct unit test of min_exon_len clamping for mono-exon and multi-exon
+    # Direct unit test of mono-exon overly collapsed pass-through (Must-fix #2)
     clipped_mono = trim.clip_terminal_exons([(1000, 1599)], pk_lo=1300, pk_hi=1305, min_exon_len=25)
-    assert clipped_mono[0][1] - clipped_mono[0][0] + 1 == 25
+    assert clipped_mono == [(1000, 1599)]
     assert 1000 <= clipped_mono[0][0] <= clipped_mono[0][1] <= 1599
 
     clipped_multi = trim.clip_terminal_exons(
@@ -463,3 +462,26 @@ def test_cram_native_extraction_and_idempotency(tmp_path: Path) -> None:
     stats2 = trim.trim_gtf(gtf_pass1, [fl_path], gtf_pass2, tsv_pass2, fasta_path=fa_path)
     assert stats2["n_trimmed"] == 0
     assert gtf_pass1.read_text(encoding="utf-8") == gtf_pass2.read_text(encoding="utf-8")
+
+
+def test_tie_breaking_is_outermost_and_strand_symmetric() -> None:
+    """When read ends do not cluster, ties must pick the outermost coordinate."""
+    counts = {1000: 1, 1500: 1, 2000: 1}
+    assert trim.gaussian_peak(counts, window=5, std=1.0, side="left") == 1000
+    assert trim.gaussian_peak(counts, window=5, std=1.0, side="right") == 2000
+    exons = [(100, 300), (1001, 3000)]
+    clipped = trim.clip_terminal_exons(
+        exons,
+        pk_lo=trim.gaussian_peak({120: 1, 200: 1}, side="left"),
+        pk_hi=trim.gaussian_peak(counts, side="right"),
+        min_exon_len=25,
+    )
+    assert clipped == [(120, 300), (1001, 2000)]
+
+
+def test_mono_exon_inverted_peaks_pass_through_unchanged() -> None:
+    """Inverted independent peaks on a single-exon transcript must not shrink to 25 bp."""
+    exons = [(50, 210)]
+    assert trim.clip_terminal_exons(exons, pk_lo=130, pk_hi=120, min_exon_len=25) == [(50, 210)]
+    assert trim.clip_terminal_exons(exons, pk_lo=120, pk_hi=130, min_exon_len=25) == [(50, 210)]
+    assert trim.clip_terminal_exons(exons, pk_lo=70, pk_hi=190, min_exon_len=25) == [(70, 190)]
