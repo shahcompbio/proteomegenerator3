@@ -119,7 +119,8 @@ workflow PROTEOMEGENERATOR3 {
                     [meta + [tool: 'user_gtf'], gtf]
                 }
                 orfs_aln_ch = ch_orfs_alignments.map { meta, aln ->
-                    [meta + [group_id: meta.subject_id], aln]
+                    def gid = params.skip_union_assembly ? (meta.id ?: meta.subject_id) : meta.subject_id
+                    [meta + [group_id: gid], aln]
                 }
             }
             GTF_MERGE_ORFS_ONLY(
@@ -228,7 +229,9 @@ workflow PROTEOMEGENERATOR3 {
             def trim_in_gtf_merge = do_trim_terminal_exons
             ch_merge_aln = trim_in_gtf_merge
                 ? bam_ch.map { meta, bam ->
-                    def gid = (params.skip_multisample || sample_count == 1) ? meta.subject_id : "cohort"
+                    def gid = (params.skip_multisample || sample_count == 1)
+                        ? (skip_union ? (meta.id ?: meta.subject_id) : meta.subject_id)
+                        : "cohort"
                     [meta + [group_id: gid], bam]
                 }
                 : Channel.empty()

@@ -6,7 +6,7 @@ process TRIM_GTF_TERMINAL_EXONS {
     container "quay.io/shahlab_singularity/sqanti3:6.0.1"
 
     input:
-    tuple val(meta), path(gtf), path(fl_ends)
+    tuple val(meta), path(gtf), path(fl_ends, stageAs: 'fl_ends_??/*')
     path fasta
     path fai
 

@@ -77,13 +77,15 @@ workflow GTF_MERGE_SQANTI {
         )
         ch_versions = ch_versions.mix(GFFCOMPARE_PROVENANCE.out.versions)
 
-        annotated_gtf = REANNOTATEGTF.out.gtf
+        annotated_gtf = REANNOTATEGTF.out.gtf.map { meta, gtf -> [meta + [trim_key: meta.id], gtf] }
         ch_mapping = REANNOTATEGTF.out.mapping
         ch_tracking = GFFCOMPARE_PROVENANCE.out.tracking
     }
     else {
         // Skip union assembly: GTFs are already annotated by their respective assembler workflows
-        annotated_gtf = assembly_ch.map { meta, gtf -> [[id: meta.subject_id], gtf] }
+        // Preserve sample-level trim_key (meta.id) so multiple samples sharing a subject_id
+        // match 1-to-1 with their own alignments instead of forming a Cartesian product.
+        annotated_gtf = assembly_ch.map { meta, gtf -> [[id: meta.subject_id, trim_key: meta.id ?: meta.subject_id], gtf] }
         ch_mapping = channel.empty()
         ch_tracking = channel.empty()
     }
@@ -95,8 +97,8 @@ workflow GTF_MERGE_SQANTI {
     //
     if (trim_terminal_exons) {
         ch_extract_in = ch_alignments
-            .map { aln_meta, aln -> [aln_meta.group_id ?: aln_meta.subject_id, aln_meta, aln] }
-            .combine(annotated_gtf.map { gtf_meta, gtf -> [gtf_meta.id, gtf] }, by: 0)
+            .map { aln_meta, aln -> [aln_meta.group_id ?: aln_meta.id ?: aln_meta.subject_id, aln_meta, aln] }
+            .combine(annotated_gtf.map { gtf_meta, gtf -> [gtf_meta.trim_key, gtf] }, by: 0)
             .map { group_id, aln_meta, aln, gtf -> [aln_meta + [group_id: group_id], aln, gtf] }
         EXTRACT_FL_READ_ENDS(ch_extract_in, ref_fasta, ch_ref_fai)
         ch_versions = ch_versions.mix(EXTRACT_FL_READ_ENDS.out.versions.first())
@@ -105,7 +107,7 @@ workflow GTF_MERGE_SQANTI {
             .map { aln_meta, fl -> [aln_meta.group_id, fl] }
             .groupTuple()
         annotated_gtf
-            .map { gtf_meta, gtf -> [gtf_meta.id, gtf_meta, gtf] }
+            .map { gtf_meta, gtf -> [gtf_meta.trim_key, [id: gtf_meta.id], gtf] }
             .join(ch_grouped_fl, by: 0, remainder: true)
             .branch { _group_id, gtf_meta, gtf, fl_list ->
                 to_trim: fl_list != null
@@ -120,7 +122,7 @@ workflow GTF_MERGE_SQANTI {
         pre_sqanti_gtf = TRIM_GTF_TERMINAL_EXONS.out.gtf.mix(ch_trim_branch.passthrough)
     }
     else {
-        pre_sqanti_gtf = annotated_gtf
+        pre_sqanti_gtf = annotated_gtf.map { gtf_meta, gtf -> [[id: gtf_meta.id], gtf] }
     }
 
     //
