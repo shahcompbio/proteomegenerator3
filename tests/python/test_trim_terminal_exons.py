@@ -9,7 +9,7 @@ from pathlib import Path
 import pysam
 import pytest
 
-BIN_DIR = Path(__file__).resolve().parent.parent / "bin"
+BIN_DIR = Path(__file__).resolve().parents[2] / "bin"
 if str(BIN_DIR) not in sys.path:
     sys.path.insert(0, str(BIN_DIR))
 

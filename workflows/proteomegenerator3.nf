@@ -361,22 +361,3 @@ def countSamples(input) {
     }
     return sample_count
 }
-
-def hasLongReadAlignments(input) {
-    def lines = file(input).readLines().findAll { it.trim() }
-    if (lines.size() <= 1) {
-        return false
-    }
-    def header = lines[0].split(',').collect { it.trim() }
-    def seqTypeIdx = header.findIndexOf { it == 'sequence_type' }
-    def fileTypeIdx = header.findIndexOf { it == 'filetype' }
-    if (seqTypeIdx < 0 || fileTypeIdx < 0) {
-        return false
-    }
-    return lines[1..-1].any { line ->
-        def cols = line.split(',').collect { it.trim() }
-        cols.size() > Math.max(seqTypeIdx, fileTypeIdx) &&
-            cols[seqTypeIdx] == 'long_read' &&
-            cols[fileTypeIdx] in ['bam', 'cram']
-    }
-}
