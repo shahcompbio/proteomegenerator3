@@ -91,7 +91,7 @@ By default, if multiple GTFs are provided, they are merged into a cohort-level t
 
 ## Terminal-exon trimming
 
-StringTie 3 long-read assemblies and multi-sample `stringtie --merge` unions can stretch 5' and 3' terminal exons to the outermost single supporting read. By default (`--trim_terminal_exons true`), whenever `long_read` BAM or CRAM files are provided in the samplesheet, the pipeline trims terminal exons to the LAPA-like 5-bp Gaussian-smoothed mode of exact-intron-chain full-length (FL) read ends prior to SQANTI3 curation and ORF prediction:
+StringTie 3 long-read assemblies and multi-sample `stringtie --merge` unions can stretch 5' and 3' terminal exons to the outermost single supporting read. By default (`--trim_terminal_exons true`), whenever `long_read` BAM or CRAM files are provided in the samplesheet, the pipeline trims terminal exons to the [LAPA](https://github.com/mortazavilab/lapa)-like (Çelik & Mortazavi, *bioRxiv* 2022, [doi:10.1101/2022.11.08.515683](https://doi.org/10.1101/2022.11.08.515683)) 5-bp Gaussian-smoothed mode of exact-intron-chain full-length (FL) read ends prior to SQANTI3 curation and ORF prediction:
 
 - `--trim_terminal_exons` (default: `true`): enable or disable terminal-exon trimming (`--trim_terminal_exons false` to disable)
 - `--trim_min_fl_reads` (default: `3`): minimum exact-intron-chain FL reads required to trim a transcript
